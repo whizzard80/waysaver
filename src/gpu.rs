@@ -1,4 +1,8 @@
-//! EGL + OpenGL ES 2: one fullscreen triangle, procedural fragment shader.
+//! Minimal EGL + OpenGL ES 2 renderer.
+//!
+//! A single oversized triangle covers the viewport. The fragment shader
+//! computes every pixel from normalized coordinates and elapsed time, avoiding
+//! textures, per-shape geometry, and CPU-side framebuffer work.
 
 use std::ffi::{c_void, CString};
 
@@ -10,28 +14,10 @@ use crate::egl;
 
 const VS: &str = r#"#version 100
 attribute vec2 a_pos;
+varying vec2 v_uv;
 void main() {
+    v_uv = a_pos * 0.5 + 0.5;
     gl_Position = vec4(a_pos, 0.0, 1.0);
-}
-"#;
-
-/// Placeholder procedural field — edit this when locking a look.
-const FS: &str = r#"#version 100
-precision mediump float;
-uniform float u_time;
-uniform vec2 u_res;
-void main() {
-    vec2 uv = gl_FragCoord.xy / u_res;
-    float t = u_time * 0.35;
-    vec3 base = 0.5 + 0.5 * cos(t + uv.xyx + vec3(0.0, 2.0, 4.0));
-    vec2 p = uv - vec2(0.50 + 0.28 * sin(t), 0.50 + 0.22 * cos(t * 0.8));
-    float orb = smoothstep(0.30, 0.02, length(p));
-    vec2 q = uv - vec2(0.50 + 0.22 * cos(t * 0.6 + 1.0), 0.48 + 0.20 * sin(t * 0.9));
-    float orb2 = smoothstep(0.18, 0.01, length(q));
-    vec3 col = base * 0.28;
-    col = mix(col, vec3(0.25, 0.55, 0.85), orb);
-    col = mix(col, vec3(0.85, 0.45, 0.25), orb2 * 0.85);
-    gl_FragColor = vec4(col, 1.0);
 }
 "#;
 
@@ -41,8 +27,9 @@ pub struct Gpu {
     config: egl::EGLConfig,
     gl: glow::Context,
     _program: glow::Program,
-    u_time: glow::UniformLocation,
-    u_res: glow::UniformLocation,
+    u_time: Option<glow::UniformLocation>,
+    // Cached state avoids repeating relatively expensive EGL/GL state changes
+    // on every frame when rendering a single output.
     current: egl::EGLSurface,
     size: (u32, u32),
 }
@@ -53,7 +40,10 @@ pub struct SurfGl {
 }
 
 impl Gpu {
-    pub fn new(wl_display: *mut c_void) -> Self {
+    pub fn new(wl_display: *mut c_void, fragment_shader: &str) -> Self {
+        // SAFETY: `wl_display` is the live display pointer owned by the
+        // wayland-client Connection. All EGL calls remain on this thread and
+        // the connection outlives Gpu.
         unsafe {
             let display = egl::eglGetDisplay(wl_display);
             assert!(!display.is_null(), "eglGetDisplay");
@@ -88,24 +78,20 @@ impl Gpu {
             assert!(n > 0 && !config.is_null(), "no EGL config");
 
             let ctx_attribs = [egl::CONTEXT_CLIENT_VERSION, 2, egl::NONE];
-            let context = egl::eglCreateContext(
-                display,
-                config,
-                egl::NO_CONTEXT,
-                ctx_attribs.as_ptr(),
-            );
+            let context =
+                egl::eglCreateContext(display, config, egl::NO_CONTEXT, ctx_attribs.as_ptr());
             assert!(!context.is_null(), "eglCreateContext");
 
             let pbuf_attribs = [egl::WIDTH, 1, egl::HEIGHT, 1, egl::NONE];
             let pbuf = egl::eglCreatePbufferSurface(display, config, pbuf_attribs.as_ptr());
             assert!(!pbuf.is_null(), "pbuffer");
-            assert_eq!(
-                egl::eglMakeCurrent(display, pbuf, pbuf, context),
-                egl::TRUE
-            );
-            // Wayland frame callbacks pace presentation; do not also block in EGL.
+            assert_eq!(egl::eglMakeCurrent(display, pbuf, pbuf, context), egl::TRUE);
+            // Wayland frame callbacks are the sole frame clock. Disabling
+            // EGL's swap interval avoids applying a second, driver-level wait.
             assert_eq!(egl::eglSwapInterval(display, 0), egl::TRUE);
 
+            // EGL resolves GLES entry points for the active driver. `glow`
+            // stores those function pointers for the lifetime of this context.
             let gl = glow::Context::from_loader_function(|name| {
                 let Ok(c) = CString::new(name) else {
                     return std::ptr::null();
@@ -113,19 +99,17 @@ impl Gpu {
                 egl::eglGetProcAddress(c.as_ptr())
             });
 
-            let program = build_program(&gl);
-            let u_time = gl.get_uniform_location(program, "u_time").expect("u_time");
-            let u_res = gl.get_uniform_location(program, "u_res").expect("u_res");
+            let program = build_program(&gl, fragment_shader);
+            let u_time = gl.get_uniform_location(program, "u_time");
 
+            // One oversized triangle covers the full clip-space viewport
+            // without a diagonal seam or a second draw call.
             let verts: [f32; 6] = [-1.0, -1.0, 3.0, -1.0, -1.0, 3.0];
             let vbo = gl.create_buffer().expect("vbo");
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(vbo));
             gl.buffer_data_u8_slice(
                 glow::ARRAY_BUFFER,
-                std::slice::from_raw_parts(
-                    verts.as_ptr().cast(),
-                    std::mem::size_of_val(&verts),
-                ),
+                std::slice::from_raw_parts(verts.as_ptr().cast(), std::mem::size_of_val(&verts)),
                 glow::STATIC_DRAW,
             );
             let loc = gl.get_attrib_location(program, "a_pos").expect("a_pos") as u32;
@@ -143,7 +127,6 @@ impl Gpu {
                 gl,
                 _program: program,
                 u_time,
-                u_res,
                 current: egl::NO_SURFACE,
                 size: (0, 0),
             }
@@ -151,6 +134,8 @@ impl Gpu {
     }
 
     pub fn create_surface(&self, wl_surface_id: ObjectId, w: i32, h: i32) -> SurfGl {
+        // WlEglSurface adapts a wl_surface into the native window type expected
+        // by EGL. It must be dropped before that wl_surface is destroyed.
         let window = WlEglSurface::new(wl_surface_id, w, h).expect("wl_egl_window");
         let surface = unsafe {
             egl::eglCreateWindowSurface(
@@ -169,9 +154,12 @@ impl Gpu {
     }
 
     pub fn draw(&mut self, surf: &SurfGl, w: u32, h: u32, time: f32) {
+        // SAFETY: the context, program, and target surface were all created
+        // from this EGL display and remain alive for the duration of the call.
         unsafe {
             let gl = &self.gl;
             if self.current != surf.surface {
+                // Context switches only occur when moving between outputs.
                 assert_eq!(
                     egl::eglMakeCurrent(self.display, surf.surface, surf.surface, self.context),
                     egl::TRUE
@@ -180,11 +168,11 @@ impl Gpu {
                 self.size = (0, 0);
             }
             if self.size != (w, h) {
+                // Resolution changes only on initial configure or output resize.
                 gl.viewport(0, 0, w as i32, h as i32);
-                gl.uniform_2_f32(Some(&self.u_res), w as f32, h as f32);
                 self.size = (w, h);
             }
-            gl.uniform_1_f32(Some(&self.u_time), time);
+            gl.uniform_1_f32(self.u_time.as_ref(), time);
             gl.draw_arrays(glow::TRIANGLES, 0, 3);
             assert_eq!(
                 egl::eglSwapBuffers(self.display, surf.surface),
@@ -213,6 +201,7 @@ impl Gpu {
 
 impl Drop for Gpu {
     fn drop(&mut self) {
+        // Release the current binding before destroying the context/display.
         unsafe {
             egl::eglMakeCurrent(
                 self.display,
@@ -226,9 +215,10 @@ impl Drop for Gpu {
     }
 }
 
-unsafe fn build_program(gl: &glow::Context) -> glow::Program {
+unsafe fn build_program(gl: &glow::Context, fragment_shader: &str) -> glow::Program {
+    // Shader objects are no longer needed after a successful program link.
     let vs = compile(gl, glow::VERTEX_SHADER, VS);
-    let fs = compile(gl, glow::FRAGMENT_SHADER, FS);
+    let fs = compile(gl, glow::FRAGMENT_SHADER, fragment_shader);
     let prog = gl.create_program().expect("program");
     gl.attach_shader(prog, vs);
     gl.attach_shader(prog, fs);

@@ -1,0 +1,43 @@
+#version 100
+precision mediump float;
+uniform float u_time;
+varying vec2 v_uv;
+
+float hash(vec2 p) {
+    vec3 q = fract(vec3(p.xyx) * 0.1031);
+    q += dot(q, q.yzx + 33.33);
+    return fract((q.x + q.y) * q.z);
+}
+
+float noise(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x),
+               mix(hash(i + vec2(0.0, 1.0)), hash(i + 1.0), f.x), f.y);
+}
+
+float smoke_noise(vec2 p) {
+    float n = 0.55 * noise(p);
+    p = p * 2.03 + vec2(1.7, 4.2);
+    n += 0.28 * noise(p);
+    p = p * 2.01 + vec2(3.1, 1.2);
+    return n + 0.17 * noise(p);
+}
+
+void main() {
+    float rise = u_time * 0.035;
+    float sway = noise(vec2(v_uv.y * 2.0 - rise, rise * 0.25)) - 0.5;
+    vec2 p = vec2((v_uv.x - 0.5) * 2.4 + sway * 0.35,
+                  v_uv.y * 2.0 - rise);
+
+    float width = 0.12 + v_uv.y * 0.55;
+    float plume = 1.0 - smoothstep(width, width + 0.28, abs(p.x));
+    float wisps = smoothstep(0.40, 0.76, smoke_noise(p * 2.1));
+    float density = plume * wisps * smoothstep(0.0, 0.16, v_uv.y);
+
+    vec3 background = mix(vec3(0.012, 0.016, 0.024),
+                          vec3(0.035, 0.045, 0.060), v_uv.y);
+    vec3 smoke = vec3(0.34, 0.38, 0.43) * density;
+    gl_FragColor = vec4(background + smoke, 1.0);
+}

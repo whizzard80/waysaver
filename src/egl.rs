@@ -1,4 +1,8 @@
-//! Thin libEGL FFI — only the calls we use.
+//! Minimal `libEGL` ABI surface.
+//!
+//! Keeping these bindings local avoids pulling in a full EGL abstraction. The
+//! declarations mirror the Khronos C ABI and intentionally expose only the
+//! constants and functions required by `gpu.rs`.
 
 #![allow(non_snake_case, dead_code)]
 
@@ -14,9 +18,12 @@ pub type EGLContext = *mut c_void;
 pub type EGLNativeDisplayType = *mut c_void;
 pub type EGLNativeWindowType = *mut c_void;
 
+// EGL boolean and attribute-list terminator values.
 pub const FALSE: EGLBoolean = 0;
 pub const TRUE: EGLBoolean = 1;
 pub const NONE: EGLint = 0x3038;
+
+// Configuration attributes used to request an RGBA-capable GLES2 window.
 pub const SURFACE_TYPE: EGLint = 0x3033;
 pub const WINDOW_BIT: EGLint = 0x0004;
 pub const PBUFFER_BIT: EGLint = 0x0001;
@@ -32,6 +39,10 @@ pub const OPENGL_ES_API: EGLint = 0x30A0;
 pub const NO_CONTEXT: EGLContext = std::ptr::null_mut();
 pub const NO_SURFACE: EGLSurface = std::ptr::null_mut();
 
+// SAFETY CONTRACT:
+// Callers must pass handles created by the same EGLDisplay, keep native
+// Wayland objects alive for the lifetime of derived EGL surfaces, and invoke
+// these functions from the rendering thread.
 #[link(name = "EGL")]
 extern "C" {
     pub fn eglGetDisplay(display_id: EGLNativeDisplayType) -> EGLDisplay;

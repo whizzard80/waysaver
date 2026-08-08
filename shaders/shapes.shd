@@ -1,0 +1,54 @@
+#version 100
+precision mediump float;
+uniform float u_time;
+varying vec2 v_uv;
+
+float hash(vec2 p) {
+    vec3 q = fract(vec3(p.xyx) * 0.1031);
+    q += dot(q, q.yzx + 33.33);
+    return fract((q.x + q.y) * q.z);
+}
+
+vec4 shape_layer(vec2 uv, float time, float speed, float seed) {
+    vec2 cell = vec2(uv.x * 24.0,
+                     (uv.y + time * speed + seed) * 14.0);
+    vec2 id = floor(cell);
+    vec2 local = fract(cell) - 0.5;
+    local.x -= (hash(id + vec2(4.1 + seed, 8.3)) - 0.5) * 0.30;
+
+    float size = 0.10 + 0.12 * hash(id + vec2(2.6, 5.7 + seed));
+    float circle = 1.0 - step(size * size, dot(local, local));
+    float square = step(max(abs(local.x), abs(local.y)), size);
+
+    vec2 tp = local / size;
+    float triangle = step(-0.58, tp.y) * step(tp.y, 0.68)
+                   * step(abs(tp.x), (0.68 - tp.y) * 0.52);
+
+    float choice = hash(id + vec2(9.2 + seed, 1.5));
+    float circle_pick = 1.0 - step(0.333, choice);
+    float square_pick = step(0.333, choice) * (1.0 - step(0.666, choice));
+    float triangle_pick = step(0.666, choice);
+    float shape = circle * circle_pick
+                + square * square_pick
+                + triangle * triangle_pick;
+    shape *= step(0.72, hash(id + vec2(6.8, 4.4 + seed)));
+
+    vec3 color = circle_pick * vec3(0.920, 0.100, 0.120)
+               + square_pick * vec3(0.100, 0.850, 0.220)
+               + triangle_pick * vec3(0.100, 0.350, 1.000);
+    return vec4(color, shape * 0.88);
+}
+
+void main() {
+    vec3 color = mix(vec3(0.007, 0.010, 0.020),
+                     vec3(0.025, 0.035, 0.060), v_uv.y);
+
+    vec4 slow = shape_layer(v_uv, u_time, 0.006, 0.13);
+    vec4 medium = shape_layer(v_uv, u_time, 0.013, 0.47);
+    vec4 fast = shape_layer(v_uv, u_time, 0.023, 0.79);
+
+    color = mix(color, slow.rgb, slow.a);
+    color = mix(color, medium.rgb, medium.a);
+    color = mix(color, fast.rgb, fast.a);
+    gl_FragColor = vec4(color, 1.0);
+}
