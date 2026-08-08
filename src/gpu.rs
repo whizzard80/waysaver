@@ -28,6 +28,7 @@ pub struct Gpu {
     gl: glow::Context,
     _program: glow::Program,
     u_time: Option<glow::UniformLocation>,
+    u_resolution: Option<glow::UniformLocation>,
     // Cached state avoids repeating relatively expensive EGL/GL state changes
     // on every frame when rendering a single output.
     current: egl::EGLSurface,
@@ -101,6 +102,7 @@ impl Gpu {
 
             let program = build_program(&gl, fragment_shader);
             let u_time = gl.get_uniform_location(program, "u_time");
+            let u_resolution = gl.get_uniform_location(program, "u_resolution");
 
             // One oversized triangle covers the full clip-space viewport
             // without a diagonal seam or a second draw call.
@@ -127,6 +129,7 @@ impl Gpu {
                 gl,
                 _program: program,
                 u_time,
+                u_resolution,
                 current: egl::NO_SURFACE,
                 size: (0, 0),
             }
@@ -170,6 +173,7 @@ impl Gpu {
             if self.size != (w, h) {
                 // Resolution changes only on initial configure or output resize.
                 gl.viewport(0, 0, w as i32, h as i32);
+                gl.uniform_2_f32(self.u_resolution.as_ref(), w as f32, h as f32);
                 self.size = (w, h);
             }
             gl.uniform_1_f32(self.u_time.as_ref(), time);

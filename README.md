@@ -12,6 +12,7 @@ pkill awww-daemon; pkill swaybg   # if needed
 ./target/release/waysaver shaders/smoke.shd
 ./target/release/waysaver shaders/rectangles.shd
 ./target/release/waysaver shaders/shapes.shd
+./target/release/waysaver shaders/hills.shd
 ```
 
 Needs: layer-shell compositor, `libEGL`, `libGLESv2`, `libwayland-egl`.
@@ -25,6 +26,7 @@ files may use:
 
 ```glsl
 uniform float u_time; // elapsed seconds (optional)
+uniform vec2 u_resolution; // output width and height (optional)
 varying vec2 v_uv;    // normalized screen position: 0.0 to 1.0
 ```
 

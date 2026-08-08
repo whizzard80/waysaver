@@ -1,0 +1,278 @@
+#version 100
+precision highp float;
+uniform float u_time;
+uniform vec2 u_resolution;
+varying vec2 v_uv;
+
+float hash(vec2 p) {
+    vec3 q = fract(vec3(p.xyx) * 0.1031);
+    q += dot(q, q.yzx + 33.33);
+    return fract((q.x + q.y) * q.z);
+}
+
+float noise(vec2 p) {
+    vec2 cell = floor(p);
+    vec2 local = fract(p);
+    local = local * local * (3.0 - 2.0 * local);
+
+    float a = hash(cell);
+    float b = hash(cell + vec2(1.0, 0.0));
+    float c = hash(cell + vec2(0.0, 1.0));
+    float d = hash(cell + vec2(1.0, 1.0));
+    return mix(mix(a, b, local.x), mix(c, d, local.x), local.y);
+}
+
+// Four noise samples provide broad cover, edge detail, and one inexpensive
+// domain warp. More FBM octaves add little at wallpaper viewing distances.
+float cloud_field(vec2 uv, float time) {
+    float aspect = u_resolution.x / max(u_resolution.y, 1.0);
+    vec2 p = vec2(uv.x * aspect * 0.85, uv.y * 2.80);
+    p += vec2(time * 0.0012, 0.0);
+
+    float warp = noise(p * 0.55 + vec2(3.1, 8.7));
+    p += vec2(warp - 0.5, (warp - 0.5) * 0.32) * 0.52;
+
+    float cloud = 0.58 * noise(p)
+                + 0.27 * noise(p * 2.03 + vec2(-time * 0.0007, 4.2))
+                + 0.15 * noise(p * 4.07 + vec2(time * 0.0020, 9.1));
+
+    // Most of the sky remains clear; even the densest cloud stays translucent.
+    return smoothstep(0.50, 0.70, cloud) * 0.52;
+}
+
+vec3 star_temperature(float value) {
+    vec3 color = vec3(0.96, 0.98, 1.00);
+    color = mix(vec3(1.00, 0.86, 0.72), color,
+                smoothstep(0.08, 0.18, value));
+    return mix(color, vec3(0.76, 0.86, 1.00),
+               smoothstep(0.86, 0.96, value));
+}
+
+vec3 distant_stars(vec2 uv, vec2 grid, float seed,
+                   float threshold, float base_size) {
+    vec2 cell = uv * grid;
+    vec2 id = floor(cell);
+    vec2 local = fract(cell);
+
+    // Keep stars away from cell edges so differently sized dots never clip.
+    vec2 center = 0.18 + 0.64 * vec2(hash(id + seed),
+                                    hash(id + seed + 7.3));
+    vec2 delta = local - center;
+
+    float radius = base_size * (0.55 + 1.45 * hash(id + seed + 3.8));
+    float distance_squared = dot(delta, delta);
+    float core = 1.0 - step(radius * radius, distance_squared);
+    float glow = 1.0 - smoothstep(radius * radius,
+                                  radius * radius * 4.0,
+                                  distance_squared);
+    float visible = step(threshold, hash(id + seed + 11.6));
+    float brightness = 0.55 + 0.45 * hash(id + seed + 15.2);
+    float signal = max(core, glow * 0.12) * visible * brightness;
+    return star_temperature(hash(id + seed + 27.1)) * signal;
+}
+
+vec3 bright_stars(vec2 uv, float time, vec2 grid, float seed,
+                  float threshold, float base_size) {
+    vec2 cell = uv * grid;
+    vec2 id = floor(cell);
+    vec2 local = fract(cell);
+
+    vec2 center = 0.18 + 0.64 * vec2(hash(id + seed),
+                                    hash(id + seed + 7.3));
+    vec2 delta = local - center;
+    float visible = step(threshold, hash(id + seed + 11.6));
+    float brightness = 0.65 + 0.35 * hash(id + seed + 15.2);
+
+    // Only some stars twinkle, each with its own phase and pulse rate.
+    float twinkle_seed = hash(id + seed + 21.4);
+    float phase = twinkle_seed * 6.2832;
+    float wave = 0.5 + 0.31 * sin(time * 0.73 + phase)
+                     + 0.19 * sin(time * 1.91 + phase * 2.31);
+    wave = clamp(wave, 0.0, 1.0);
+    float twinkle_on = step(0.62, twinkle_seed);
+    float pulse = mix(1.0, 0.55 + 0.65 * wave, twinkle_on);
+
+    float radius = base_size
+                 * (0.65 + 0.75 * hash(id + seed + 3.8)) * pulse;
+    vec2 star_p = delta / max(radius, 0.001);
+
+    // Astroid: |x|^(2/3) + |y|^(2/3) = 1. Its four cusps form a
+    // compact four-point star without textures or geometry.
+    float astroid = pow(abs(star_p.x), 0.6667)
+                  + pow(abs(star_p.y), 0.6667);
+    float core = 1.0 - smoothstep(0.78, 1.04, astroid);
+
+    float distance_squared = dot(delta, delta);
+    float glow = 1.0 - smoothstep(radius * radius,
+                                  radius * radius * 6.0,
+                                  distance_squared);
+    float glow_strength = mix(0.10, 0.10 + 0.20 * wave, twinkle_on);
+    float signal = max(core, glow * glow_strength) * visible * brightness;
+    return star_temperature(hash(id + seed + 27.1)) * signal;
+}
+
+vec3 star_field(vec2 uv, float time) {
+    // Rotate the complete sky around a low celestial pole. Aspect correction
+    // keeps trajectories circular on non-square outputs.
+    float aspect = u_resolution.x / max(u_resolution.y, 1.0);
+    vec2 pivot = vec2(0.28, 0.16);
+    vec2 p = uv - pivot;
+    p.x *= aspect;
+    float angle = time * 0.0018;
+    float c = cos(angle);
+    float s = sin(angle);
+    p = mat2(c, s, -s, c) * p;
+    p.x /= aspect;
+    vec2 sky_uv = p + pivot;
+
+    vec3 faint = distant_stars(sky_uv, vec2(78.0 * aspect, 78.0),
+                               41.3, 0.968, 0.030) * 0.34;
+    vec3 distant = distant_stars(sky_uv, vec2(50.0 * aspect, 50.0),
+                                 2.4, 0.957, 0.050) * 0.72;
+    vec3 bright = bright_stars(sky_uv, time, vec2(30.0 * aspect, 30.0),
+                               19.7, 0.973, 0.060);
+    return faint + distant + bright;
+}
+
+float hash1(float value) {
+    value = fract(value * 0.1031);
+    value *= value + 33.33;
+    return fract(value * (value + value));
+}
+
+float noise1(float value) {
+    float cell = floor(value);
+    float local = fract(value);
+    local = local * local * (3.0 - 2.0 * local);
+    return mix(hash1(cell), hash1(cell + 1.0), local);
+}
+
+float detail2(float x, float seed) {
+    return 0.68 * noise1(x + seed)
+         + 0.32 * noise1(x * 2.03 + seed * 1.7);
+}
+
+float detail3(float x, float seed) {
+    return 0.58 * noise1(x + seed)
+         + 0.28 * noise1(x * 2.03 + seed * 1.7)
+         + 0.14 * noise1(x * 4.07 + seed * 2.3);
+}
+
+float detail4(float x, float seed) {
+    return 0.54 * noise1(x + seed)
+         + 0.26 * noise1(x * 2.03 + seed * 1.7)
+         + 0.13 * noise1(x * 4.07 + seed * 2.3)
+         + 0.07 * noise1(x * 8.11 + seed * 3.1);
+}
+
+// Return the upper edge of a repeating mountain arc. Width scale narrows it;
+// pointiness blends the rounded term toward a cusp at the summit.
+float mountain_arc(float x, float center_x, float center_y,
+                   float radius, float period, float width_scale,
+                   float pointiness) {
+    float dx = mod(x - center_x + period * 0.5, period) - period * 0.5;
+    float rounded_x = dx * dx * width_scale * width_scale;
+    float pointed_x = abs(dx) * radius * width_scale;
+    float vertical = sqrt(max(radius * radius
+                              - mix(rounded_x, pointed_x, pointiness), 0.0));
+    return center_y + vertical;
+}
+
+float back_height(float x, float time) {
+    float a = mountain_arc(x, -0.70 + time * 0.0035,
+                           -0.55, 1.12, 2.55, 1.55, 0.35);
+    float b = mountain_arc(x, 0.82 + time * 0.0050,
+                           -0.68, 1.28, 2.85, 1.45, 0.28);
+    return max(a, b) + (detail2(x * 5.0, 2.4) - 0.5) * 0.032;
+}
+
+float middle_height(float x, float time) {
+    float a = mountain_arc(x, -0.15 + time * 0.008,
+                           -0.80, 1.34, 3.10, 1.08, 0.08);
+    float b = mountain_arc(x, 1.30 + time * 0.010,
+                           -0.48, 0.94, 2.35, 1.10, 0.08);
+    return max(a, b) + (detail3(x * 7.0, 7.1) - 0.5) * 0.035;
+}
+
+float near_height(float x, float time) {
+    float a = mountain_arc(x, -0.90 + time * 0.019,
+                           -1.02, 1.48, 3.35, 1.00, 0.00);
+    float b = mountain_arc(x, 0.75 + time * 0.023,
+                           -0.72, 1.12, 2.65, 1.00, 0.00);
+    return max(a, b) + (detail4(x * 10.0, 13.7) - 0.5) * 0.030;
+}
+
+float foreground_height(float x, float time) {
+    float a = mountain_arc(x, -0.25 + time * 0.026,
+                           -0.72, 0.98, 2.20, 1.15, 0.02);
+    float b = mountain_arc(x, 1.05 + time * 0.030,
+                           -0.80, 1.02, 2.45, 1.05, 0.02);
+    return max(a, b) + (detail4(x * 14.0, 21.3) - 0.5) * 0.025;
+}
+
+float mountain_mask(float y, float height) {
+    float edge = 1.5 / max(u_resolution.y, 1.0);
+    return 1.0 - smoothstep(height - edge, height + edge, y);
+}
+
+void main() {
+    float t = u_time;
+
+    vec3 sky = mix(vec3(0.035, 0.050, 0.085),
+                   vec3(0.006, 0.012, 0.026), v_uv.y);
+    vec3 color = sky;
+    vec3 stars = star_field(v_uv, t);
+    float clouds = cloud_field(v_uv, t);
+
+    // Atmospheric extinction hides stars naturally as cloud density rises.
+    // The cloud light is added separately instead of painting gray over them.
+    float transmission = exp(-clouds * 3.5);
+    color += stars * transmission;
+    vec3 cloud_color = mix(vec3(0.085, 0.095, 0.120),
+                           vec3(0.040, 0.048, 0.070), v_uv.y);
+    color += cloud_color * clouds * 0.62;
+
+    // Very distant range: two terrain octaves, dim snow, and sampled moonlight.
+    float back = back_height(v_uv.x, t);
+    float back_mask = mountain_mask(v_uv.y, back);
+    float sample_step = 2.0 / max(u_resolution.x, 1.0);
+    float slope = back_height(v_uv.x + sample_step, t)
+                - back_height(v_uv.x - sample_step, t);
+    float moonlight = clamp(0.50 - slope * 28.0, 0.0, 1.0);
+
+    float altitude = v_uv.y / max(back, 0.001);
+    float snow_line = 0.78
+                    + (noise1((v_uv.x - t * 0.004) * 43.0) - 0.5) * 0.11;
+    float snow = smoothstep(snow_line, snow_line + 0.055, altitude)
+               * step(0.08, back);
+    vec3 back_rock = vec3(0.095, 0.130, 0.185)
+                   * (0.74 + moonlight * 0.26);
+    vec3 snow_color = vec3(0.200, 0.230, 0.280)
+                    * (0.82 + moonlight * 0.18);
+
+    // A narrow atmospheric halo remains outside the silhouette.
+    float peak_haze = exp(-abs(v_uv.y - back) * 34.0)
+                    * (1.0 - back_mask);
+    color += vec3(0.030, 0.040, 0.070) * peak_haze * 0.28;
+    color = mix(color, mix(back_rock, snow_color, snow), back_mask);
+
+    // Distant range: three octaves and a small pocket of haze between ranges.
+    float middle = middle_height(v_uv.x, t);
+    float middle_mask = mountain_mask(v_uv.y, middle);
+    float range_haze = exp(-abs(v_uv.y - middle) * 20.0)
+                     * (1.0 - middle_mask) * back_mask;
+    color = mix(color, sky * 1.18, range_haze * 0.15);
+    color = mix(color, vec3(0.050, 0.090, 0.130), middle_mask);
+
+    // Nearby terrain keeps four octaves but loses atmospheric detail and color.
+    float near = near_height(v_uv.x, t);
+    float near_mask = mountain_mask(v_uv.y, near);
+    color = mix(color, vec3(0.030, 0.065, 0.078), near_mask);
+
+    // The final ridge is nearly black and carries the finest silhouette.
+    float foreground = foreground_height(v_uv.x, t);
+    float foreground_mask = mountain_mask(v_uv.y, foreground);
+    color = mix(color, vec3(0.012, 0.022, 0.027), foreground_mask);
+
+    gl_FragColor = vec4(color, 1.0);
+}
