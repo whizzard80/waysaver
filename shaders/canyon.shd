@@ -1,0 +1,200 @@
+#version 100
+precision highp float;
+uniform float u_time;
+uniform vec2 u_resolution;
+varying vec2 v_uv;
+
+float hash(vec2 p) {
+    vec3 q = fract(vec3(p.xyx) * 0.1031);
+    q += dot(q, q.yzx + 33.33);
+    return fract((q.x + q.y) * q.z);
+}
+
+float noise(vec2 p) {
+    vec2 cell = floor(p);
+    vec2 local = fract(p);
+    local = local * local * (3.0 - 2.0 * local);
+
+    float a = hash(cell);
+    float b = hash(cell + vec2(1.0, 0.0));
+    float c = hash(cell + vec2(0.0, 1.0));
+    float d = hash(cell + vec2(1.0, 1.0));
+    return mix(mix(a, b, local.x), mix(c, d, local.x), local.y);
+}
+
+float hash1(float value) {
+    value = fract(value * 0.1031);
+    value *= value + 33.33;
+    return fract(value * (value + value));
+}
+
+float noise1(float value) {
+    float cell = floor(value);
+    float local = fract(value);
+    local = local * local * (3.0 - 2.0 * local);
+    return mix(hash1(cell), hash1(cell + 1.0), local);
+}
+
+// Terraced terrain: value noise pushed hard toward flat steps produces the
+// stacked plateau and butte silhouettes typical of canyon country. A slow
+// second noise varies the overall height so isolated buttes stand apart.
+float mesa(float x, float seed, float steps) {
+    float n = 0.60 * noise1(x + seed)
+            + 0.27 * noise1(x * 2.03 + seed * 1.7)
+            + 0.13 * noise1(x * 4.07 + seed * 2.3);
+    float tiers = n * steps;
+    float terraced = (floor(tiers)
+                      + smoothstep(0.44, 0.56, fract(tiers))) / steps;
+    float shape = mix(n, terraced, 0.90);
+    float mass = noise1(x * 0.45 + seed * 3.9);
+    return shape * (0.45 + 0.55 * smoothstep(0.30, 0.62, mass));
+}
+
+float mesa_far(float x, float time) {
+    return 0.440 + mesa(x * 2.6 + time * 0.0022, 3.7, 3.0) * 0.150;
+}
+
+float mesa_mid(float x, float time) {
+    return 0.310 + mesa(x * 3.2 + time * 0.0048, 11.9, 4.0) * 0.210;
+}
+
+float mesa_near(float x, float time) {
+    return 0.180 + mesa(x * 3.9 + time * 0.0095, 23.3, 4.0) * 0.260;
+}
+
+float mesa_fore(float x, float time) {
+    return 0.070 + mesa(x * 4.8 + time * 0.0160, 41.1, 3.0) * 0.200;
+}
+
+float ridge_mask(float y, float height) {
+    float edge = 1.5 / max(u_resolution.y, 1.0);
+    return 1.0 - smoothstep(height - edge, height + edge, y);
+}
+
+// Horizontal sedimentary banding. A slight x-warp keeps the strata from
+// looking ruler-straight, and a rare bright band suggests exposed limestone.
+float strata(vec2 uv, float seed, float frequency) {
+    float warp = noise1(uv.x * 3.0 + seed) * 0.9;
+    float band = noise1(uv.y * frequency + warp + seed * 5.1);
+    band = smoothstep(0.30, 0.70, band);
+    float pale = step(0.82, noise1(floor(uv.y * frequency + warp) * 0.73
+                                   + seed * 9.4));
+    return band * 0.55 + pale * 0.45;
+}
+
+// A gliding bird: two wing strokes meeting at the body, flapping slowly.
+float bird(vec2 p, float size, float time, float phase) {
+    p /= size;
+    float flap = sin(time * 1.1 + phase);
+    float wing = abs(p.x) * (0.30 + 0.40 * flap);
+    float stroke = 1.0 - smoothstep(0.05, 0.16, abs(p.y - wing));
+    return stroke * (1.0 - smoothstep(0.80, 1.00, abs(p.x)));
+}
+
+void main() {
+    float t = u_time;
+    float aspect = u_resolution.x / max(u_resolution.y, 1.0);
+
+    // Sunset gradient: ember orange at the rim fading through dusty rose
+    // into a deep indigo zenith.
+    vec3 sky = mix(vec3(0.870, 0.430, 0.160),
+                   vec3(0.340, 0.130, 0.160),
+                   smoothstep(0.44, 0.68, v_uv.y));
+    sky = mix(sky, vec3(0.075, 0.050, 0.140),
+              smoothstep(0.64, 0.97, v_uv.y));
+    sky += (noise(v_uv * vec2(3.0, 2.0)) - 0.5) * 0.012;
+    vec3 color = sky;
+
+    // Low sun with a broad warm halo that also feeds the cloud tint.
+    vec2 sun_delta = v_uv - vec2(0.685, 0.545);
+    sun_delta.x *= aspect;
+    float sun_distance = length(sun_delta);
+    float sun_edge = 1.5 / max(u_resolution.y, 1.0);
+    float sun_disc = 1.0 - smoothstep(0.036 - sun_edge,
+                                      0.036 + sun_edge,
+                                      sun_distance);
+    float sun_halo = 0.0030 / (sun_distance * sun_distance + 0.0030);
+    color += vec3(1.00, 0.72, 0.38) * sun_disc * 0.85;
+    color += vec3(0.95, 0.45, 0.15) * sun_halo * 0.16;
+
+    // Thin stratus streaks drifting slowly; undersides warm near the sun,
+    // cooling toward dusty violet away from it.
+    vec2 cloud_p = vec2(v_uv.x * aspect * 0.75 + t * 0.0016,
+                        v_uv.y * 5.5);
+    float cloud = 0.60 * noise(cloud_p)
+                + 0.40 * noise(cloud_p * vec2(2.3, 1.6) + 7.2);
+    cloud = smoothstep(0.58, 0.82, cloud)
+          * smoothstep(0.46, 0.58, v_uv.y) * 0.55;
+    vec3 cloud_tint = mix(vec3(0.30, 0.16, 0.24),
+                          vec3(0.98, 0.55, 0.28),
+                          clamp(sun_halo * 1.6, 0.0, 1.0));
+    color = mix(color, cloud_tint, cloud);
+
+    // A few birds soaring across the upper sky. Terrain layers drawn later
+    // naturally occlude any that drift behind a mesa.
+    float birds = 0.0;
+    for (int i = 0; i < 3; i++) {
+        float fi = float(i);
+        float cycle = t * 0.0045 + fi * 0.41;
+        vec2 pos = vec2(1.15 - fract(cycle) * 1.30,
+                        0.660 + hash1(fi + 3.1) * 0.14
+                        + 0.012 * sin(t * 0.21 + fi * 2.9));
+        vec2 bp = v_uv - pos;
+        bp.x *= aspect;
+        birds += bird(bp, 0.0085 + fi * 0.0022, t, fi * 2.1);
+    }
+    color = mix(color, vec3(0.055, 0.035, 0.050),
+                clamp(birds, 0.0, 1.0) * 0.85);
+
+    // Farthest rim: mostly swallowed by warm haze.
+    float far = mesa_far(v_uv.x, t);
+    float far_mask = ridge_mask(v_uv.y, far);
+    float far_haze = exp(-abs(v_uv.y - far) * 26.0) * (1.0 - far_mask);
+    color += vec3(0.30, 0.12, 0.06) * far_haze * 0.20;
+    vec3 far_color = mix(vec3(0.470, 0.240, 0.220), sky, 0.42);
+    float far_depth = clamp((far - v_uv.y) * 6.0, 0.0, 1.0);
+    color = mix(color, far_color * (1.0 - far_depth * 0.22), far_mask);
+
+    // Second range: sunset light still clings to the upper walls, and the
+    // strata begin to read.
+    float mid = mesa_mid(v_uv.x, t);
+    float mid_mask = ridge_mask(v_uv.y, mid);
+    float mid_haze = exp(-abs(v_uv.y - mid) * 30.0)
+                   * (1.0 - mid_mask) * far_mask;
+    color = mix(color, vec3(0.72, 0.34, 0.18), mid_haze * 0.11);
+    float mid_bands = strata(v_uv, 5.3, 52.0);
+    float mid_depth = clamp((mid - v_uv.y) * 4.5, 0.0, 1.0);
+    vec3 mid_color = vec3(0.480, 0.200, 0.120)
+                   * (0.74 + mid_bands * 0.42)
+                   * (1.0 - mid_depth * 0.38);
+    color = mix(color, mid_color, mid_mask);
+    float mid_rim = 1.0 - smoothstep(sun_edge, sun_edge * 4.0,
+                                     abs(v_uv.y - mid));
+    color += vec3(0.95, 0.48, 0.20) * mid_rim * mid_mask * 0.10;
+
+    // Third range: deeper reds, stronger banding, darker canyon shadow.
+    float near = mesa_near(v_uv.x, t);
+    float near_mask = ridge_mask(v_uv.y, near);
+    float near_bands = strata(v_uv, 17.9, 64.0);
+    float near_depth = clamp((near - v_uv.y) * 3.5, 0.0, 1.0);
+    vec3 near_color = vec3(0.300, 0.110, 0.070)
+                    * (0.72 + near_bands * 0.44)
+                    * (1.0 - near_depth * 0.46);
+    color = mix(color, near_color, near_mask);
+    float near_rim = 1.0 - smoothstep(sun_edge, sun_edge * 3.0,
+                                      abs(v_uv.y - near));
+    color += vec3(0.85, 0.38, 0.15) * near_rim * near_mask * 0.06;
+
+    // Foreground rim: near-silhouette with only a trace of banding left.
+    float fore = mesa_fore(v_uv.x, t);
+    float fore_mask = ridge_mask(v_uv.y, fore);
+    float fore_bands = strata(v_uv, 31.7, 58.0);
+    vec3 fore_color = vec3(0.048, 0.020, 0.020)
+                    * (0.85 + fore_bands * 0.20);
+    color = mix(color, fore_color, fore_mask);
+
+    // Tiny static dither hides gradient banding in the dusk sky.
+    color += (hash(gl_FragCoord.xy) - 0.5) / 512.0;
+
+    gl_FragColor = vec4(color, 1.0);
+}

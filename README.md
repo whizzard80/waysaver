@@ -13,6 +13,7 @@ pkill awww-daemon; pkill swaybg   # if needed
 ./target/release/waysaver shaders/rectangles.shd
 ./target/release/waysaver shaders/shapes.shd
 ./target/release/waysaver shaders/hills.shd
+./target/release/waysaver shaders/canyon.shd
 ```
 
 Needs: layer-shell compositor, `libEGL`, `libGLESv2`, `libwayland-egl`.

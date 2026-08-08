@@ -224,10 +224,44 @@ void main() {
     vec3 stars = star_field(v_uv, t);
     float clouds = cloud_field(v_uv, t);
 
-    // Atmospheric extinction hides stars naturally as cloud density rises.
-    // The cloud light is added separately instead of painting gray over them.
+    // A restrained moon sits behind the cloud field. Aspect correction keeps
+    // its disc circular, while a rational falloff supplies a cheap broad halo.
+    float aspect = u_resolution.x / max(u_resolution.y, 1.0);
+    vec2 moon_delta = v_uv - vec2(0.78, 0.79);
+    moon_delta.x *= aspect;
+    float moon_distance = length(moon_delta);
+    float moon_edge = 1.5 / max(u_resolution.y, 1.0);
+    float moon_disc = 1.0 - smoothstep(0.031 - moon_edge,
+                                       0.031 + moon_edge,
+                                       moon_distance);
+    float moon_halo = 0.0018 / (moon_distance * moon_distance + 0.0018);
+    vec3 moon_color = vec3(0.68, 0.75, 0.88);
+    float moon_limb = sqrt(max(1.0
+                               - moon_distance * moon_distance
+                                 / (0.031 * 0.031), 0.0));
+    float moon_surface = noise(moon_delta * 46.0 + vec2(5.2, 9.1));
+    float crater_a = 1.0 - smoothstep(0.004, 0.010,
+                                     length(moon_delta - vec2(-0.010, 0.008)));
+    float crater_b = 1.0 - smoothstep(0.003, 0.007,
+                                     length(moon_delta - vec2(0.009, -0.006)));
+    float crater_c = 1.0 - smoothstep(0.002, 0.005,
+                                     length(moon_delta - vec2(0.011, 0.012)));
+    float moon_shading = 0.78 + moon_limb * 0.18
+                       + (moon_surface - 0.5) * 0.08
+                       - crater_a * 0.08 - crater_b * 0.06 - crater_c * 0.05;
+
+    // Atmospheric extinction hides stars and the moon as cloud density rises.
     float transmission = exp(-clouds * 3.5);
-    color += stars * transmission;
+    float star_washout = 1.0 - min(moon_halo * 0.72, 0.78);
+    color += stars * transmission * star_washout;
+    color += moon_color * (moon_disc * moon_shading * 0.72
+                           + moon_halo * 0.080)
+           * exp(-clouds * 2.2);
+
+    // Thin clouds catch a cool silver edge near the moon before their own
+    // low-contrast body is added.
+    float cloud_edge = clouds * (1.0 - clouds / 0.52);
+    color += moon_color * moon_halo * max(cloud_edge, 0.0) * 0.24;
     vec3 cloud_color = mix(vec3(0.085, 0.095, 0.120),
                            vec3(0.040, 0.048, 0.070), v_uv.y);
     color += cloud_color * clouds * 0.62;
@@ -236,43 +270,83 @@ void main() {
     float back = back_height(v_uv.x, t);
     float back_mask = mountain_mask(v_uv.y, back);
     float sample_step = 2.0 / max(u_resolution.x, 1.0);
-    float slope = back_height(v_uv.x + sample_step, t)
-                - back_height(v_uv.x - sample_step, t);
-    float moonlight = clamp(0.50 - slope * 28.0, 0.0, 1.0);
+    float back_slope = back_height(v_uv.x + sample_step, t)
+                     - back_height(v_uv.x - sample_step, t);
+    float back_light = clamp(0.50 - back_slope * 28.0, 0.0, 1.0);
 
     float altitude = v_uv.y / max(back, 0.001);
-    float snow_line = 0.78
-                    + (noise1((v_uv.x - t * 0.004) * 43.0) - 0.5) * 0.11;
-    float snow = smoothstep(snow_line, snow_line + 0.055, altitude)
+    float snow_line = 0.84
+                    + (noise1((v_uv.x - t * 0.004) * 43.0) - 0.5) * 0.08;
+    float snow = smoothstep(snow_line, snow_line + 0.045, altitude)
                * step(0.08, back);
+    float snow_texture = noise(vec2((v_uv.x - t * 0.004) * 34.0,
+                                    v_uv.y * 52.0 + 12.7));
+    snow *= 0.88 + 0.12 * smoothstep(0.25, 0.68, snow_texture);
+    snow *= 0.72 + 0.28
+          * (1.0 - smoothstep(0.003, 0.030, abs(back_slope)));
+
+    float back_altitude = clamp(altitude, 0.0, 1.0);
     vec3 back_rock = vec3(0.095, 0.130, 0.185)
-                   * (0.74 + moonlight * 0.26);
+                   * (0.62 + back_altitude * 0.18 + back_light * 0.28);
     vec3 snow_color = vec3(0.200, 0.230, 0.280)
-                    * (0.82 + moonlight * 0.18);
+                    * (0.76 + back_light * 0.24);
 
     // A narrow atmospheric halo remains outside the silhouette.
     float peak_haze = exp(-abs(v_uv.y - back) * 34.0)
                     * (1.0 - back_mask);
     color += vec3(0.030, 0.040, 0.070) * peak_haze * 0.28;
     color = mix(color, mix(back_rock, snow_color, snow), back_mask);
+    float back_rim = 1.0 - smoothstep(moon_edge, moon_edge * 3.5,
+                                      abs(v_uv.y - back));
+    color += moon_color * back_rim * back_light * 0.030;
 
     // Distant range: three octaves and a small pocket of haze between ranges.
     float middle = middle_height(v_uv.x, t);
     float middle_mask = mountain_mask(v_uv.y, middle);
+    float middle_slope = middle_height(v_uv.x + sample_step, t)
+                       - middle_height(v_uv.x - sample_step, t);
+    float middle_light = clamp(0.48 - middle_slope * 24.0, 0.0, 1.0);
+    float middle_altitude = clamp(v_uv.y / max(middle, 0.001), 0.0, 1.0);
     float range_haze = exp(-abs(v_uv.y - middle) * 20.0)
                      * (1.0 - middle_mask) * back_mask;
     color = mix(color, sky * 1.18, range_haze * 0.15);
-    color = mix(color, vec3(0.050, 0.090, 0.130), middle_mask);
+    vec3 middle_color = vec3(0.050, 0.090, 0.130)
+                      * (0.66 + middle_altitude * 0.16
+                        + middle_light * 0.22);
+    float middle_snow_line = 0.88
+                           + (noise1((v_uv.x - t * 0.009) * 51.0 + 11.3)
+                              - 0.5) * 0.07;
+    float middle_snow = smoothstep(middle_snow_line,
+                                   middle_snow_line + 0.040,
+                                   middle_altitude)
+                      * step(0.08, middle);
+    vec3 middle_snow_color = vec3(0.120, 0.145, 0.185)
+                           * (0.76 + middle_light * 0.24);
+    color = mix(color, mix(middle_color, middle_snow_color, middle_snow),
+                middle_mask);
+    float middle_rim = 1.0 - smoothstep(moon_edge, moon_edge * 3.0,
+                                        abs(v_uv.y - middle));
+    color += moon_color * middle_rim * middle_light * 0.014;
 
     // Nearby terrain keeps four octaves but loses atmospheric detail and color.
     float near = near_height(v_uv.x, t);
     float near_mask = mountain_mask(v_uv.y, near);
-    color = mix(color, vec3(0.030, 0.065, 0.078), near_mask);
+    float near_altitude = clamp(v_uv.y / max(near, 0.001), 0.0, 1.0);
+    vec3 near_color = vec3(0.030, 0.065, 0.078)
+                    * (0.68 + near_altitude * 0.28);
+    color = mix(color, near_color, near_mask);
 
     // The final ridge is nearly black and carries the finest silhouette.
     float foreground = foreground_height(v_uv.x, t);
     float foreground_mask = mountain_mask(v_uv.y, foreground);
-    color = mix(color, vec3(0.012, 0.022, 0.027), foreground_mask);
+    float foreground_altitude =
+        clamp(v_uv.y / max(foreground, 0.001), 0.0, 1.0);
+    vec3 foreground_color = vec3(0.010, 0.018, 0.022)
+                          * (0.72 + foreground_altitude * 0.22);
+    color = mix(color, foreground_color, foreground_mask);
+
+    // Tiny static dither hides low-light gradient banding without visible grain.
+    color += (hash(gl_FragCoord.xy) - 0.5) / 512.0;
 
     gl_FragColor = vec4(color, 1.0);
 }
