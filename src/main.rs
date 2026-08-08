@@ -21,7 +21,9 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
 use crate::gpu::{Gpu, SurfGl};
 
 const NS: &str = "waysaver";
-const FRAME_TIME: Duration = Duration::from_millis(50);
+/// ~15fps. The bundled shaders animate slowly enough that this is visually
+/// indistinguishable from higher rates while proportionally cutting GPU work.
+const FRAME_TIME: Duration = Duration::from_millis(66);
 
 struct Surf {
     /// Output and protocol objects must outlive the EGL window built on them.
