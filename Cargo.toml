@@ -1,0 +1,19 @@
+[package]
+name = "waysaver"
+version = "0.1.0"
+edition = "2021"
+description = "Tiny procedural Wayland wallpaper (GLES)"
+license = "MIT"
+
+[dependencies]
+wayland-client = "0.31"
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+wayland-egl = "0.32"
+glow = "0.16"
+
+[profile.release]
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+opt-level = "z"
